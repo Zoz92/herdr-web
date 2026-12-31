@@ -182,6 +182,12 @@ a { color: var(--blue); }
 .agent .l2 > * { overflow: hidden; text-overflow: ellipsis; }
 .agent .l3 { display: block; font-size: .72rem; color: var(--overlay1); }
 .branche { color: var(--green); font-family: var(--mono); font-size: .72rem; white-space: nowrap; }
+/* sandbox de l'agent : jamais rognée, c'est le dossier et la branche qui cèdent */
+.bac { display: inline-flex; flex: none; align-items: center; gap: .2rem; white-space: nowrap; }
+.bac img { width: 1.1em; height: 1.1em; flex: none; }
+.bac-microsandbox { color: #CBA6F7; }
+.bac-docker { color: #4C9DF0; }
+.bac-microvm { color: #7EBAE4; }
 .machine { font-family: var(--mono); font-size: .72rem; color: var(--overlay1); }
 .os-logo { width: 1.1em; height: 1.1em; vertical-align: -.2em; margin-right: .3em; }
 .os-glfos { filter: brightness(2.2); } /* bleu foncé illisible sur --base */
@@ -338,7 +344,7 @@ details.shell > pre { margin: .2rem 0 .3rem; padding: .4rem .6rem; background: v
 .flux.terminal { max-width: none; margin: 0; padding: .4rem .5rem; }
 .flux.avec-ecran .note:empty { display: none; }
 .flux.avec-ecran .ecran { width: 100%; overflow: hidden; }
-.flux.avec-ecran .xterm .xterm-viewport { background: transparent !important; }
+.flux.avec-ecran .xterm .xterm-viewport { background: transparent !important; color-scheme: dark; }
 pre.brut { margin: 0; white-space: pre; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 1.25; }
 .mesure-mono { position: absolute; visibility: hidden; white-space: pre; font: 100px var(--mono); }
 

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 from herdr_web.agents import AgentBoard
@@ -167,9 +168,93 @@ def test_terminal_fini_retire():
     assert [a.address for a in b.snapshot()] == ["t1"]
 
 
-def test_terminal_distant_ignore():
-    _, b = board([term("t1", "idle"), term("autre/t1", "idle")])
-    assert [a.address for a in b.snapshot()] == ["t1"]
+def _pieges_locaux(tmp_path):
+    """Ce qu'un agent distant ne doit JAMAIS lire : un processus 10, sa session Claude, son journal et un
+    dépôt git au MÊME pid et au même cwd qu'en face."""
+    home, depot, proc = tmp_path / "home", tmp_path / "depot-local" / "sous", tmp_path / "proc"
+    depot.mkdir(parents=True)
+    (depot.parent / ".git").mkdir()
+    (proc / "10").mkdir(parents=True)
+    (proc / "10" / "cwd").symlink_to(depot)
+    cle = "".join(c if c.isalnum() else "-" for c in str(depot))
+    journal = home / ".claude" / "projects" / cle / "s1.jsonl"
+    journal.parent.mkdir(parents=True)
+    journal.write_text(json.dumps({"type": "assistant", "message": {
+        "model": "claude-local", "usage": {"input_tokens": 1234}, "content": []}}) + "\n")
+    (journal.with_suffix("") / "subagents").mkdir(parents=True)
+    (journal.with_suffix("") / "subagents" / "agent-ab.jsonl").write_text(journal.read_text())
+    (home / ".claude" / "sessions").mkdir()
+    (home / ".claude" / "sessions" / "10.json").write_text(json.dumps({"sessionId": "s1", "cwd": str(depot)}))
+    return home, depot, proc
+
+
+class _Branches:
+    def __init__(self):
+        self.vus = []
+
+    def get(self, cwd):
+        self.vus.append(cwd)
+        return "branche-locale"
+
+
+def test_terminal_distant_ne_lit_rien_ici(tmp_path, monkeypatch):
+    home, depot, proc = _pieges_locaux(tmp_path)
+    t = term("vm/t1", "working", cwd=str(depot))
+    t["records"] = {"ab": {"title": "Review x", "state": "working"}}
+    t["foreground"]["argv"] = ["claude", "--model", "opus"]
+    branches = _Branches()
+    b = AgentBoard(FakeHc([t]), layout=lambda: None, home=home, branches=branches)
+    b._proc = proc
+    seuils = []
+    monkeypatch.setattr("herdr_web.agents.compact_window", lambda *a: seuils.append(a) or 1)
+    b.refresh()
+    a, = b.snapshot()
+    assert (a.pid, a.model, a.context, a.context_max, a.branch, a.activity) == (None,) * 6
+    assert (a.cwd, a.dir, a.label) == (str(depot), "sous", "sous")  # ni « depot-local », ni /proc
+    assert [(s["model"], s["context"]) for s in a.subagents] == [(None, None)]
+    assert branches.vus == [] and seuils == [] and b._sessions == {} and b._infos == {}
+    # témoin : le même terminal SANS préfixe de machine lit bien tous ces pièges
+    local = term("t1", "working", cwd=str(depot))
+    hc = FakeHc([local])
+    b = AgentBoard(hc, layout=lambda: None, home=home, branches=branches)
+    b._proc = proc
+    b.refresh()
+    a, = b.snapshot()
+    assert (a.pid, a.model, a.context, a.branch, a.dir) == (10, "claude-local", 1234, "branche-locale", "depot-local")
+
+
+def test_terminal_distant_machine_etat_bac_et_parente():
+    parent = term("t1", "working")
+    enfant = term("vm/t2", "blocked", name="essai", cwd="C:\\Users\\moi\\projet\\")
+    enfant.update(parent="t1", status_ms=1234, argv=["/usr/bin/sas"], title="✳ Corriger")
+    petit = term("vm.test_2/t1f", None, cwd="/")
+    petit["parent"] = "vm/t2"
+    _, b = board([parent, enfant, petit])
+    by = {a.address: a for a in b.snapshot()}
+    a = by["vm/t2"]
+    assert (a.machine, a.os, a.os_wsl, a.state, a.since_ms, a.bac) == ("vm", "", False, "blocked", 1234, "microsandbox")
+    assert (a.name, a.dir, a.parent) == ("essai", "projet", "t1")
+    assert by["vm.test_2/t1f"].parent == "vm/t2" and by["vm.test_2/t1f"].dir == "/"
+    assert by["t1"].machine != "vm"
+
+
+@pytest.mark.parametrize("addr", ["vm//t1", "a/b/t1", "../t1", "/t1", "vm/", "vm/..", "VM/t1", "vm/t1\n", "v m/t1",
+                                  "-x/t1", "x" * 33 + "/t1", "t1\x00", ""])
+def test_adresse_hors_forme_refusee(addr):
+    _, b = board([term(addr, "idle"), term("vm/t1", "idle")])
+    assert [a.address for a in b.snapshot()] == ["vm/t1"]
+
+
+def test_distant_bloque_notifie_puis_efface_quand_la_machine_disparait():
+    hc, b = board([term("vm/t1", "working")])
+    attend, fini = [], []
+    b.on_blocked(attend.append)
+    b.on_unblocked(fini.append)
+    hc.terminals = [term("vm/t1", "blocked")]
+    hc.fire()
+    hc.terminals = []
+    hc.fire()
+    assert [a.address for a in attend] == ["vm/t1"] and fini == ["vm/t1"]
 
 
 def test_subscribe_recoit_la_liste():
@@ -952,3 +1037,11 @@ def test_famille_fable_reconnue():
     a = b.snapshot()[0]
     a.model = "claude-fable-5-2"
     assert model_counts([a]) == {"fable": 1}
+
+
+def test_bac_sur_l_agent_par_le_programme_ou_l_etiquette():
+    lignes = [term("t1", "idle"), term("t2", "idle"), term("t3", "idle")]
+    lignes[0]["argv"] = ["/run/current-system/sw/bin/sas", "--", "claude"]
+    lignes[1]["labels"] = {"bac": "microvm"}
+    _, b = board(lignes)
+    assert {a.address: a.bac for a in b.snapshot()} == {"t1": "microsandbox", "t2": "microvm", "t3": None}

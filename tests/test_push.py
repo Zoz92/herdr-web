@@ -303,3 +303,12 @@ def test_chaque_envoi_est_journalise_sans_abonnement(mk, caplog):
     lignes = [r.getMessage() for r in caplog.records if r.name == "herdr_web.push"]
     assert lignes == ["push attente t1 : 2/2", "push clear t1 : 2/2"]
     assert not any("push.test" in l for l in lignes)
+
+
+def test_notification_d_un_agent_distant_porte_son_adresse(mk):
+    p, f = mk()
+    p.subscribe(sub())
+    p.notify(agent(addr="vm/t1"))
+    p.clear("vm/t1")
+    attente, efface = (json.loads(c["data"]) for c in f.calls)
+    assert attente["addr"] == "vm/t1" and efface == {"clear": "vm/t1"}

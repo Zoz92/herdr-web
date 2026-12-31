@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from herdr_web import actions, appairage as appairage_mod, choices as choices_mod, reglages as reglages_mod
 from herdr_web import suggestion as suggestion_mod, textes
-from herdr_web.agents import model_counts
+from herdr_web.agents import adresse_valide, est_distant, model_counts
 from herdr_web.known_agents import KnownAgents
 from herdr_web.commands import CommandIndex
 from herdr_web.chat import (ChatReader, image_collee, image_root, question_en_attente, resolve_session,
@@ -197,6 +197,8 @@ class Server(ThreadingHTTPServer):
         """Lecteur partagé du fil d'un agent, en cache sur (pid, chemin résolu) : un /clear garde
         le pid mais change de session, donc de chemin. L'agent devient « suivi » : chaque passe
         le ré-résout, même si plus aucune page ne refait GET /chat (relecture finale, I3)."""
+        if est_distant(a.address):
+            return None  # son journal est sur l'autre machine
         path = resolve_session(a.pid) if a.pid else None
         with self.readers_lock:
             if a.pid:
@@ -225,7 +227,7 @@ class Server(ThreadingHTTPServer):
             return
         for addr in suivis:
             a = agents.get(addr)
-            if a is None or a.program not in ("claude-code", "claude") or not a.pid:
+            if a is None or est_distant(addr) or a.program not in ("claude-code", "claude") or not a.pid:
                 with self.readers_lock:
                     self.suivis.pop(addr, None)
                     self.readers.pop(addr, None)
@@ -612,6 +614,8 @@ class Handler(BaseHTTPRequestHandler):
         if not m:
             raise HttpError(404, "introuvable", "")
         addr, what = unquote(m.group(1)), m.group(2)
+        if not adresse_valide(addr):
+            raise HttpError(404, "introuvable", "")
         routes = {("GET", "chat"): lambda: self._chat(addr, qs),
                   ("GET", "ecran"): lambda: self._ecran(addr),
                   ("GET", "subagent"): lambda: self._subagent(addr, qs),
@@ -818,7 +822,7 @@ class Handler(BaseHTTPRequestHandler):
             n = int(qs.get("n", ["200"])[0])
         except ValueError:
             raise HttpError(400, "invalide", "n")
-        if a.program != "claude-code":
+        if a.program != "claude-code" or est_distant(a.address):  # distant : le terminal seul
             return self._json({"mode": "brut", "screen": self._screen(addr, 200), "note": None})
         rd = self.server.reader(a)
         if rd is None:
@@ -844,7 +848,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(400, "invalide", "n ou depuis")
         if not _SUB_ID.fullmatch(aid) or (depuis is not None and depuis < 0):
             raise HttpError(400, "invalide", "id ou depuis")
-        path = resolve_subagent(a.pid, aid) if a.pid else None
+        path = resolve_subagent(a.pid, aid) if a.pid and not est_distant(a.address) else None
         if path is None:
             raise HttpError(404, "introuvable", "fil du sous-agent introuvable")
         out = {"mode": "chat"}
@@ -864,8 +868,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _commands(self, addr):
         a = self.server.agent(addr)
-        if a.program not in ("claude-code", "claude"):
-            return self._json([])  # pas de commandes / pour un terminal
+        if a.program not in ("claude-code", "claude") or est_distant(a.address):
+            return self._json([])  # pas de commandes / pour un terminal ; distant : son dossier n'est pas ici
         self._json(self.server.commands.get(a.cwd))
 
     def _lire_choix(self, a, ecran):
@@ -874,7 +878,7 @@ class Handler(BaseHTTPRequestHandler):
         bien cette question, sinon ceux de l'écran. Question à aperçu : l'écran mêle les options et
         la boîte de l'aperçu sur les mêmes lignes (capture de l'utilisateur, 2026-11-15)."""
         cs = choices_mod.parse_choices(ecran)
-        if not cs or a.program not in ("claude-code", "claude") or not a.pid:
+        if not cs or est_distant(a.address) or a.program not in ("claude-code", "claude") or not a.pid:
             return cs, None
         try:
             path = resolve_session(a.pid)
@@ -901,7 +905,9 @@ class Handler(BaseHTTPRequestHandler):
         """Suggestion grisée du prompt de Claude Code (herdr_web/suggestion.py), seulement pour un
         Claude au repos qui a déjà fait un tour : au tour 0 le prompt montre un placeholder."""
         s, a = self.server, self.server.agent(addr)
-        if a.program not in ("claude-code", "claude") or a.state not in ("idle", "done") or a.turn < 1:
+        # distant : pas de suggestion, sa lecture tiendrait le verrou commun le temps que l'autre machine réponde
+        if (est_distant(a.address) or a.program not in ("claude-code", "claude") or a.state not in ("idle", "done")
+                or a.turn < 1):
             return self._json({"suggestion": None, "turn": a.turn})
         cle = (a.pid, a.turn, a.state)
         with s.sugg_lock:

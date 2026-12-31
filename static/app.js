@@ -77,6 +77,10 @@ const libelle = (s) => LIBELLES[etat(s)];
 const nomAgent = (a) => texte(a.label) || texte(a.name) || texte(a.title) || texte(a.address);
 const trouver = (addr) => S.agents.find((a) => a.address === addr);
 const estClaude = (a) => a.program === "claude-code" || a.program === "claude";
+// `machine/t7` : ses fichiers (conversation, sous-agents, commandes, dossier) sont sur l'autre machine
+const estDistant = (a) => texte(a.address).includes("/");
+// le dossier d'un agent distant ne vaut rien ici : un onglet neuf l'ouvrirait sur CETTE machine
+const dossierLocal = (a) => (a && !estDistant(a) ? texte(a.cwd) : "");
 const urlAgent = (addr, fin) => "/api/agents/" + encodeURIComponent(addr) + "/" + fin;
 const hashAgent = (addr, sous) => "#/a/" + encodeURIComponent(addr)
   + (sous ? "/s/" + encodeURIComponent(sous) : "");
@@ -172,7 +176,7 @@ function iconeSous(s) { // rôle déduit du titre ; sans rôle, la règle « Cla
 
 // lien vers le fil d'un sous-agent ; une tâche Bash de fond (rôle « shell » : hc la range parmi les
 // records, mesuré le 2026-11-21) n'a pas de fil, la ligne est montrée sans lien
-const lienSous = (a, s, classe, ...enfants) => (s.role === "shell"
+const lienSous = (a, s, classe, ...enfants) => (s.role === "shell" || estDistant(a) // rien à ouvrir
   ? el("span", { class: classe + " shell" }, ...enfants)
   : el("a", { class: classe, href: hashAgent(a.address, s.id) }, ...enfants));
 
@@ -256,7 +260,7 @@ function pire(liste) { // statut agrégé : le plus urgent
 }
 
 const joindre = (...parts) => parts.map(texte).filter(Boolean).join(" · ");
-// a.machine est toujours l'hôte du serveur : son logo est celui de son système (NixOS, Debian…)
+// a.machine : l'hôte du serveur (logo de son système), ou la machine hc distante (ordinateur générique)
 // logo du système de la machine : clé résolue côté serveur (herdr_web/osid.py), icône static/os/<clé>.svg ;
 // « glfos » garde son PNG, "" = ordinateur générique ; sous WSL, petit badge Windows sur la distribution
 const logoOs = (a) => {
@@ -265,6 +269,14 @@ const logoOs = (a) => {
     src: cle === "glfos" ? "/static/os-logo.png" : "/static/os/" + (cle || "generic") + ".svg" });
   return a.os_wsl ? el("span", { class: "os-wsl" }, img, el("img", { class: "os-badge", src: "/static/os/windows.svg", alt: "" })) : img;
 };
+
+// sandbox où tourne l'agent (`a.bac`, herdr_web/sandbox.py) : dessin static/bac/<clé>.svg puis nom, teinte dans
+// style.css. Mêmes clés, couleurs et noms que le mod agents-panel de herdr-app. Clé inconnue ou null : rien.
+const BACS = ["microsandbox", "docker", "microvm"];
+const puceBac = (a) => (BACS.includes(a.bac)
+  ? el("span", { class: "bac bac-" + a.bac, title: t("bac." + a.bac + ".tip") },
+    el("img", { src: "/static/bac/" + a.bac + ".svg", alt: "" }), t("bac." + a.bac))
+  : null);
 
 async function api(method, path, body) {
   const init = { method, credentials: "same-origin", headers: {} };
@@ -599,11 +611,14 @@ function ligneAgent(a, fam, o = {}) {
     href: hashAgent(a.address) },
     el("div", { class: "l1" }, statutAgent(a.state, o.compact), iconeRole(a, fam), el("span", { class: "nom" }, nomAgent(a)),
       badgeModele(a.model), badgeContexte(a), el("span", { class: "depuis" }, depuis(a.since_ms)), boutonPli(a, fam)));
-  if (texte(a.dir) || texte(a.branch)) {
-    lien.append(el("div", { class: "l2" }, texte(a.dir) ? el("span", { class: "dir" }, a.dir) : null,
+  const bac = puceBac(a);
+  if (bac || texte(a.dir) || texte(a.branch)) {
+    lien.append(el("div", { class: "l2" }, bac, texte(a.dir) ? el("span", { class: "dir" }, a.dir) : null,
       branche(a.branch)));
   }
-  const l3 = o.enfant ? "" : joindre(a.machine, lieu); // un enfant hc n'a pas de ligne machine
+  // un enfant hc n'a pas de ligne machine, sauf s'il est distant et tourne ailleurs que son parent
+  const ailleurs = o.enfant && estDistant(a) && trouver(a.parent)?.machine !== a.machine;
+  const l3 = o.enfant && !ailleurs ? "" : joindre(a.machine, lieu);
   if (l3) lien.append(el("div", { class: "l3" }, texte(a.machine) ? logoOs(a) : null, l3));
   if (a.state === "blocked" && texte(a.msg)) lien.append(el("div", { class: "msg" }, a.msg));
   const bloc = el("div", { class: "bloc-agent" + (o.enfant ? " enfant-hc" : "") }, lien);
@@ -719,7 +734,7 @@ function boutonPlus(titre, onclick) {
 }
 
 function formulaireSpace(fini) { // fini(nomCree | null) : annulé ou créé
-  const dossiers = [...new Set(S.agents.map((a) => texte(a.cwd)).filter(Boolean))].sort();
+  const dossiers = [...new Set(S.agents.map(dossierLocal).filter(Boolean))].sort();
   const liste = el("datalist", { id: "dossiers-connus" }, ...dossiers.map((d) => el("option", { value: d })));
   const nom = el("input", { type: "text", placeholder: t("space.nom"), maxLength: 64, required: true });
   const dossier = el("input", { type: "text", placeholder: t("space.dossier"), required: true });
@@ -816,7 +831,7 @@ function menuPlus(cible) { // cible() : l'agent ouvert, ou null (accueil)
       msg.textContent = t("menu.ouverture");
       // dossier : celui de l'agent d'où part le clic, sinon celui d'un agent du space visé
       const sp = vise();
-      const ici = a && texte(a.cwd) ? a : S.agents.find((x) => sp && x.space === sp.name && texte(x.cwd));
+      const ici = dossierLocal(a) ? a : S.agents.find((x) => sp && x.space === sp.name && dossierLocal(x));
       try { await ouvrirDansSpace(sp, kind, model, ici ? ici.cwd : null); fermer(); } catch (e) {
         if (e.status !== 401) { msg.className = "note-cote erreur"; msg.textContent = messageErreur(e); }
       }
@@ -1110,7 +1125,7 @@ function ouvrirAgent(addr, sous) {
     v.timer = setInterval(() => { if (!document.hidden) chargerSous(v); }, SOUS_POLL_MS);
   } else {
     chargerChat();
-    if (a && estClaude(a)) chargerCommandes(v);
+    if (a && estClaude(a) && !estDistant(a)) chargerCommandes(v);
   }
 }
 
@@ -1123,7 +1138,7 @@ function majVueAgent() {
     v.nom.textContent = (s && texte(s.title)) || t("sousAgent", { id: texte(v.sous) });
     remplacer(v.rond, rond(s ? s.state : "done"), iconeSous(s));
     remplacer(v.meta, s ? badgeEtat(s.state) : el("span", {}, t("vue.termine")), s ? badgeModele(s.model) : null, badgeContexte(s),
-      el("span", {}, t("vue.de", { nom: nomAgent(a) })), texte(a.dir) ? el("span", { class: "dir" }, a.dir) : null);
+      el("span", {}, t("vue.de", { nom: nomAgent(a) })), puceBac(a), texte(a.dir) ? el("span", { class: "dir" }, a.dir) : null);
     return;
   }
   v.nom.textContent = nomAgent(a);
@@ -1134,7 +1149,7 @@ function majVueAgent() {
   const d = depuis(a.since_ms);
   remplacer(v.meta, badgeEtat(a.state), badgeModele(a.model), badgeContexte(a),
     d ? el("span", { class: "depuis" }, d) : null,
-    texte(a.dir) ? el("span", { class: "dir" }, a.dir) : null, branche(a.branch),
+    puceBac(a), texte(a.dir) ? el("span", { class: "dir" }, a.dir) : null, branche(a.branch),
     texte(a.machine) ? el("span", { class: "machine" }, logoOs(a), a.machine) : null);
   // sous-agents actifs : pastilles cliquables vers leur fil (lecture seule)
   const actifs = (Array.isArray(a.subagents) ? a.subagents : []).filter((s) => !["done", "idle"].includes(s.state));
@@ -1576,6 +1591,26 @@ function fermerEcran(v) {
   try { if (e.term) e.term.dispose(); } catch (_) { /* déjà libéré */ }
 }
 
+// Un terminal que personne n'a ouvert fait 120 lignes, vides après les premières : calée en bas, la vue semblait
+// noire. Les lignes vides sous la dernière écrite (ou sous le curseur) sont masquées. Dès qu'il y a un historique, tout est plein.
+function lignesUtiles(term) {
+  const b = term.buffer.active;
+  if (b.baseY > 0) return term.rows;
+  let n = term.rows;
+  while (n > b.cursorY + 1 && !b.getLine(n - 1)?.translateToString(true)) n--;
+  return n;
+}
+function rognerEcran(v, e) {
+  if (v.ecran !== e || !e.term) return;
+  const ecr = e.term.element && e.term.element.querySelector(".xterm-screen");
+  const h = ecr ? ecr.getBoundingClientRect().height : 0;
+  const n = lignesUtiles(e.term);
+  const voulu = h > 0 && n < e.term.rows ? Math.ceil(h * n / e.term.rows) + "px" : "";
+  if (e.hote.style.height === voulu) return;
+  e.hote.style.height = voulu;
+  if (v.suivi) basDuChat(v);
+}
+
 function brancherEcran(v, note) {
   const a = trouver(v.addr);
   if (v.ecran && v.ecran.addr === v.addr && !(a && a.cols && v.ecran.cols && a.cols !== v.ecran.cols)) {
@@ -1599,6 +1634,7 @@ function brancherEcran(v, note) {
       cursorBlink: false, fontFamily: getComputedStyle(document.body).getPropertyValue("--mono") || "monospace",
       fontSize: v.tailleBrut || 12, theme: THEME_ECRAN, allowTransparency: false });
     e.term.open(hote);
+    e.term.onRender(() => rognerEcran(v, e)); // à chaque rendu : texte neuf, police pincée, taille changée
     ajusterPolice(v);
     if (v.suivi) basDuChat(v);
   });
@@ -2034,7 +2070,7 @@ function majPlaceholder(v) {
 function poserSuggestion(v, t) { v.sugg = t || null; majPlaceholder(v); }
 function majSuggestion(v, a) {
   if (v.sous || !v.champ) return;
-  const repos = estClaude(a) && ["idle", "done"].includes(a.state) && a.turn > 0;
+  const repos = estClaude(a) && !estDistant(a) && ["idle", "done"].includes(a.state) && a.turn > 0;
   if (!repos) { // l'agent repart (ou n'a jamais parlé) : plus de suggestion
     if (v.suggTimer) clearTimeout(v.suggTimer);
     v.suggTimer = null; v.suggCle = null;
@@ -3042,8 +3078,8 @@ async function executerPalette(e) {
     case "fermer": demanderFermeture(x.addr); break;
     case "ouvrir": {
       const ici = S.vue && trouver(S.vue.addr);
-      const dans = ici && ici.space === x.space.nom && texte(ici.cwd) ? ici
-        : S.agents.find((y) => y.space === x.space.nom && texte(y.cwd));
+      const dans = ici && ici.space === x.space.nom && dossierLocal(ici) ? ici
+        : S.agents.find((y) => y.space === x.space.nom && dossierLocal(y));
       try { await ouvrirDansSpace({ id: x.space.id, name: x.space.nom }, x.kind, x.model, dans ? dans.cwd : null); } catch (err) {
         if (err.status !== 401) { S.erreurCote = messageErreur(err); rendreCote(); statut(S.erreurCote, true); }
       }

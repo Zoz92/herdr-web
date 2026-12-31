@@ -6,6 +6,7 @@ Fix round 1 (I2, m1, m5, m6, m7, sous-agents finis) et points 32 à 35 : chaque 
 la page d'avant le correctif (rejoué contre la version commitée bcdd3d8, voir le rapport)."""
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -451,6 +452,32 @@ def test_logo_os_rendu_de_la_page():
     assert d["a5"] == [["span", "os-wsl", None, [img("debian"), ["img", "os-badge", "/static/os/windows.svg"]]]], d
 
 
+def test_sandbox_de_l_agent_sur_la_carte_et_l_en_tete():
+    """`bac` : dessin puis nom en tête de la 2e ligne (créée même sans dossier ni branche) et dans l'en-tête ; clé
+    inconnue, None ou héritée d'Object : rien."""
+    d = banc("bacs")
+
+    def puce(k, nom, tip):
+        return ["bac bac-" + k, tip, [["img", f"/static/bac/{k}.svg"]], nom]
+    sas = puce("microsandbox", "microsandbox", "Dans une microVM microsandbox")
+    docker = puce("docker", "sandbox Docker", "Dans une sandbox Docker (sbx)")
+    vm = puce("microvm", "microvm.nix", "Dans une microVM NixOS (microvm.nix)")
+    assert d["cartes"] == {"a1": [sas, "dir", "branche"], "a2": [docker], "a3": [vm, "dir"], "a4": ["dir"],
+                           "a5": None, "a6": ["dir"], "a7": ["dir"], "vm/t1": [docker]}, d
+    assert d["entetes"] == {"a1": [sas], "a2": [docker], "a3": [vm], "a4": [], "a5": [], "a6": [], "a7": [],
+                            "vm/t1": [docker]}, d
+    assert d["sous"] == [sas], d
+
+
+@pytest.mark.parametrize("cle", ["microsandbox", "docker", "microvm"])
+def test_dessin_de_sandbox_teinte_et_en_cache(cle):
+    """Une <img> peint `currentColor` en noir : la teinte est dans le fichier, la même que celle du nom."""
+    svg = (STATIC / "bac" / f"{cle}.svg").read_text()
+    teinte = re.search(rf"\.bac-{cle} \{{ color: (#[0-9A-Fa-f]{{6}}); \}}", (STATIC / "style.css").read_text()).group(1)
+    assert svg.startswith("<svg") and "currentColor" not in svg and teinte in svg and "<script" not in svg
+    assert f'"/static/bac/{cle}.svg"' in (STATIC / "sw.js").read_text()
+
+
 def test_type_something_ouvre_un_champ_et_le_texte_part_avec_le_chiffre():
     """Brief appairage (2026-11-15) : cliquer « Type something. » envoyait le chiffre seul — le TUI
     pose alors le curseur sur son champ, rien n'est répondu et rien ne permettait d'écrire. La page
@@ -629,3 +656,26 @@ def test_hc_jamais_attribue_a_l_utilisateur_et_nom_affiche():
         assert d[k]["auteurs"][1:] == ["design-reglages", "parti", "herdr"]
     assert d["defaut"]["auteurs"][0] == "Vous" and d["nomme"]["auteurs"][0] == "Marie Curie"
     assert d["vide"] == "Marie Curie"  # un nom vide ne remplace pas le dernier nom connu
+
+
+def test_agents_d_une_autre_machine():
+    d = banc("distants")
+    generique = "/static/os/generic.svg"
+    assert d["liens"] == [True, True, True], d
+    # un enfant hc n'a pas de ligne machine, sauf quand il tourne ailleurs que son parent
+    assert d["machines"] == [["ici", "/static/os/nixos.svg"], ["vm", generique], None], d
+    assert (d["sousLiens"], d["sousLignes"]) == (0, 1), d  # son fil est là-bas : montré, sans lien mort
+    assert d["vue"] == ["vm/t3", "brut"] and d["flux"] == ["/api/agents/vm%2Ft3/ecran"], d
+    assert d["saisie"] and d["suggestion"] == 0, d
+    assert not [c for c in d["appels"] if c.endswith(("/commands", "/suggestion"))], d
+    assert d["ouvert"] == [{"kind": "terminal", "folder": "/home/user/t1"}], d
+    assert d["dossiers"] == ["/home/user/t1"], d
+    assert d["fautes"] == []
+
+
+def test_terminal_presque_vide_montre_ses_lignes_ecrites():
+    d = banc("rogner")
+    # 20 px la ligne ; hauteur vide = rien de masqué ; la vue ne suit le bas que si on la suivait
+    assert d["peu"] == ["80px", 777] and d["curseurPlusBas"] == ["200px", 777] and d["trou"] == ["820px", 777], d
+    assert d["plein"] == ["", 0] and d["historique"] == ["", 0], d
+    assert d["remonte"] == ["80px", 5] and d["redevenuPlein"] == "", d

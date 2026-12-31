@@ -6,6 +6,8 @@ Instructions for coding agents (Claude Code, Codex, opencode…) working with th
 herdr-web is a small Python web server that drives herdr-core agents from a phone. It runs on the
 machine where the agents run, as a `systemd --user` unit, over HTTPS, behind a single access token,
 and is meant to be reached from a private network (Tailscale or a LAN), never from the Internet.
+Agents on other machines added with `hc machine add` appear too, terminal only: nothing about them is
+read from the local disk or `/proc`.
 `README.md` is the human-facing reference; this file is the same thing in checklist form.
 
 ## Safety rules (both jobs)

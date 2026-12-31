@@ -15,6 +15,9 @@ It runs on the machine where the agents run, as a systemd **user** unit, over HT
 single access token. It is meant to be reached from a private network (Tailscale or a LAN), not
 from the Internet.
 
+Agents on another machine added with `hc machine add` are listed too, with their terminal only:
+their conversation stays on that machine.
+
 Use it from a **phone, a tablet or a computer**. On a computer, prefer **[herdr-app](https://herdr.dev)**,
 the native window: it is more complete (spaces, panes, mods). herdr-web is for when you are away from
 your desk.
@@ -245,5 +248,5 @@ then delete the cloned repository. Nothing else is installed.
 
 MIT — see [LICENSE](LICENSE). Vendored code keeps its own license: `static/vendor/xterm/` (MIT),
 `static/vendor/qrcode/` (Apache-2.0, see its LICENSE file);
-and the `static/os/` icons come from Simple Icons (CC0) or are original; logos stay marks of their
+and the `static/os/` and `static/bac/` icons come from Simple Icons (CC0) or are original; logos stay marks of their
 owners (see `static/os/LICENSE-simple-icons.txt`).

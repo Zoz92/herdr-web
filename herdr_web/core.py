@@ -41,6 +41,7 @@ class _Channel:
 
     def __init__(self, client, name, subscribe):
         self._c = client
+        self.essaye = threading.Event()  # première poignée de main finie (réussie ou non)
         self.name = name
         self.subscribe = subscribe
         self.ready = False
@@ -87,6 +88,7 @@ class _Channel:
                 self._send("events.subscribe", {}, proc, 10)
         except Exception as e:
             log.warning("poignée de main herdr-core échouée (canal %s) : %s", self.name, e)
+            self.essaye.set()
             try:
                 proc.kill()
             except Exception:
@@ -98,6 +100,7 @@ class _Channel:
                 return
             self._attempt = 0
             self.ready = True
+        self.essaye.set()
         self._c._refresh_state()
 
     def _run(self):
@@ -173,7 +176,9 @@ class _Channel:
 
 class HcClient:
     """Deux connexions : une abonnée aux événements (elle ne sert plus de requêtes une fois
-    abonnée), une pour les requêtes."""
+    abonnée), une pour les requêtes. Et une par machine distante, ouverte au premier besoin : hc
+    traite les requêtes d'une connexion une à une, et une machine figée tenait la liste et les
+    agents locaux jusqu'à 30 s (mesuré en 0.1.23)."""
 
     def __init__(self, spawn: Callable = spawn_hc_connect):
         self._spawn = spawn
@@ -192,6 +197,7 @@ class HcClient:
         self._dispatcher = None
         self._ev_chan = _Channel(self, "evenements", True)
         self._rq_chan = _Channel(self, "requetes", False)
+        self._distants: dict[str, _Channel] = {}  # machine -> sa connexion
 
     def on_event(self, cb):
         self._event_cbs.append(cb)
@@ -274,4 +280,14 @@ class HcClient:
     def request(self, method, params, timeout=100.0):
         if not self.connected:
             raise HcGone("herdr-core déconnecté")
-        return self._rq_chan.request(method, params, timeout)
+        cible = params.get("terminal") if isinstance(params, dict) else None
+        if not isinstance(cible, str) or "/" not in cible:
+            return self._rq_chan.request(method, params, timeout)
+        machine = cible.partition("/")[0]
+        with self._state_lock:
+            canal = self._distants.get(machine)
+            if canal is None:
+                canal = self._distants[machine] = _Channel(self, machine, False)
+                canal.start()
+        canal.essaye.wait(timeout=10)
+        return canal.request(method, params, timeout)

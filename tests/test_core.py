@@ -484,3 +484,32 @@ def test_dispatch_regroupe_une_rafale_en_un_tour():
     assert vus[0]["params"] == {"n": 19}  # le dernier de sa méthode
     c._events.put({"jsonrpc": "2.0", "method": "event", "params": {"n": 20}})
     assert wait_for(lambda: len(vus) == 3)  # le lot suivant est bien servi
+
+
+def test_requete_distante_sur_sa_propre_connexion():
+    """hc traite les requêtes d'une connexion une à une : une machine figée sur la connexion commune tenait la
+    liste et les agents locaux jusqu'à 30 s (mesuré en 0.1.23). Une connexion par machine."""
+    c, procs = make_client()
+    rq = started(c, procs)
+    rendu = []
+    fils = [threading.Thread(target=lambda m=m: rendu.append(c.request("terminal.read", {"terminal": m}, timeout=3)))
+            for m in ("vm/t1", "nas/t1")]
+    for f in fils:
+        f.start()
+    assert wait_for(lambda: len(procs) == 4 and all(p.sent.qsize() == 1 for p in procs[2:]))
+    assert rq.sent.empty()  # la figée ne retient pas la connexion commune
+    local = threading.Thread(target=lambda: rendu.append(c.request("terminal.get", {"terminal": "t1"}, timeout=3)))
+    local.start()
+    for p in (rq, *procs[2:]):
+        m = p.next_sent()
+        p.feed({"jsonrpc": "2.0", "id": m["id"], "result": m["params"]["terminal"]})
+    for f in (*fils, local):
+        f.join(timeout=3)
+    assert sorted(rendu) == ["nas/t1", "t1", "vm/t1"]
+    # la même machine réutilise sa connexion
+    f = threading.Thread(target=lambda: c.request("terminal.keys", {"terminal": "vm/t2"}, timeout=3))
+    f.start()
+    vm = next(p for p in procs[2:] if wait_for(lambda: not p.sent.empty(), 0.5))
+    vm.feed({"jsonrpc": "2.0", "id": vm.next_sent()["id"], "result": {}})
+    f.join(timeout=3)
+    assert len(procs) == 4

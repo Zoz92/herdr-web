@@ -13,6 +13,7 @@ from typing import Callable
 
 from herdr_web import osid
 from herdr_web.chat import resolve_session, subagent_path
+from herdr_web.sandbox import bac
 
 log = logging.getLogger(__name__)
 
@@ -50,12 +51,34 @@ class Agent:
     parent: str | None = None  # adresse du terminal hc qui l'a lancé (`hc run` depuis un agent), sinon None
     pinned: bool = False  # label `herdr.pinned` du terminal (posé par `terminal.pin` de herdr-app)
     seen: int | None = None  # label `herdr.seen` : dernier tour regardé (herdr-app, ou la page via /seen)
+    bac: str | None = None  # sandbox du programme (herdr_web/sandbox.py) : microsandbox, docker, microvm ; None hors sandbox
 
 
 def label_seen(labels) -> int | None:
     """Le tour vu (`herdr.seen`, entier écrit en texte) ; None si absent ou illisible."""
     v = labels.get("herdr.seen") if isinstance(labels, dict) else None
     return int(v) if isinstance(v, str) and v.isascii() and v.isdigit() else None
+
+
+# `t7` ici, `machine/t7` pour un terminal d'une machine jointe par `hc machine add`. Le nom de machine
+# suit la règle de hc (mesurée en 0.1.23 : 1 à 32 de a-z 0-9 - _ . et d'abord une lettre ou un chiffre) ;
+# tout le reste (`..`, `//`, deux `/`, caractères de contrôle) est refusé.
+_ADRESSE = re.compile(r"(?:[a-z0-9][a-z0-9_.-]{0,31}/)?[A-Za-z0-9_-]{1,64}")
+
+
+def adresse_valide(addr) -> bool:
+    return isinstance(addr, str) and _ADRESSE.fullmatch(addr) is not None
+
+
+def est_distant(addr: str) -> bool:
+    """Terminal d'une autre machine : son pid, son cwd et sa session désignent des objets de LÀ-BAS. Les
+    chercher ici (/proc, ~/.claude, git) donnerait les données d'un autre agent : on ne les cherche pas."""
+    return "/" in addr
+
+
+def dernier_segment(chemin: str) -> str:
+    """Dernier composant d'un chemin d'une autre machine (peut-être Windows), sans toucher au disque."""
+    return re.split(r"[/\\]", chemin.rstrip("/\\"))[-1] or chemin
 
 
 def etat_vu(state: str, turn: int, seen: int | None) -> str:
@@ -624,21 +647,31 @@ class AgentBoard:
         pids = set()
         for t in res.get("terminals", []):
             addr = t.get("address", "")
-            if t.get("state") != "live" or "/" in addr:
+            if t.get("state") != "live" or not adresse_valide(addr):
                 continue
+            distant = est_distant(addr)
             st = t.get("status") or {}
             fg = t.get("foreground") or {}
             space, tab, partage = places.get(addr, (None, None, False))
             program = st.get("app") or fg.get("name") or ""
             claude = program in ("claude-code", "claude")
-            pid = fg.get("pid") or t.get("pid")
-            cwd = cwd_reel(pid, self._proc) or t.get("cwd") or ""
-            session = None
-            if claude and fg.get("pid"):
-                pids.add(fg["pid"])
-                session = self._session(fg["pid"])
-            model, activity = self._model_activity(fg, session)
-            context = self._info(session)[2]
+            # distant : ce que hc relaie, et rien de plus (modèle, contexte et branche restent vides)
+            pid, session, model, activity, context, branch = None, None, None, None, None, None
+            if distant:
+                cwd = fg.get("cwd") or t.get("cwd") or ""
+                dossier = lieu = dernier_segment(cwd)
+                machine, systeme, wsl = addr.partition("/")[0], "", False  # hc ne dit pas son OS
+            else:
+                pid = fg.get("pid") or t.get("pid")
+                cwd = cwd_reel(pid, self._proc) or t.get("cwd") or ""
+                if claude and fg.get("pid"):
+                    pids.add(fg["pid"])
+                    session = self._session(fg["pid"])
+                model, activity = self._model_activity(fg, session)
+                context = self._info(session)[2]
+                dossier, lieu = short_dir(cwd), lieu_du_dossier(cwd, self._home)
+                branch = self._branches.get(cwd)
+                machine, systeme, wsl = self._machine, self._os, self._wsl
             turn = t.get("turn") or 0
             seen = label_seen(t.get("labels"))
             agents.append(Agent(
@@ -648,16 +681,16 @@ class AgentBoard:
                 kind=st.get("kind"), msg=st.get("msg") or "",
                 space=space, tab=tab, turn=turn,
                 since_ms=t.get("status_ms") if isinstance(t.get("status_ms"), int) else None,
-                model=model, activity=activity, dir=short_dir(cwd),
+                model=model, activity=activity, dir=dossier,
                 context=context, context_max=self._seuil(session, cwd) if context is not None else None,
                 subagents=self._subagents(t.get("records"), session, cwd),
-                branch=self._branches.get(cwd), machine=self._machine,
-                os="" if "/" in addr else self._os, os_wsl=False if "/" in addr else self._wsl,  # hc ne dit pas l'OS d'une machine distante
+                branch=branch, machine=machine, os=systeme, os_wsl=wsl,
                 role=role_of(t.get("template"), claude, t.get("name")),
+                bac=bac(t),
                 cols=t.get("cols") if isinstance(t.get("cols"), int) and t.get("cols") > 0 else None,
                 parent=t.get("parent") if isinstance(t.get("parent"), str) and t.get("parent") else None,
                 pinned=isinstance(t.get("labels"), dict) and bool(t["labels"].get("herdr.pinned")),
-                label=libelle(t.get("name"), space or lieu_du_dossier(cwd, self._home), tab,
+                label=libelle(t.get("name"), space or lieu, tab,
                               t.get("title") or "", program, partage)))
         agents.sort(key=sort_key)
         # élagage : ni journal ni session qui ne soit plus référencé

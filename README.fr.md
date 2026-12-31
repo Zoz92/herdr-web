@@ -15,6 +15,9 @@ Il tourne sur la machine des agents, en unit systemd **utilisateur**, en HTTPS, 
 d'accès unique. Il est fait pour être joint depuis un réseau privé (Tailscale ou réseau local), pas
 depuis Internet.
 
+Les agents d'une autre machine ajoutée par `hc machine add` sont listés aussi, avec leur seul
+terminal : leur conversation reste sur cette machine-là.
+
 On s'en sert sur **téléphone, tablette ou ordinateur**. Sur ordinateur, préférez **[herdr-app](https://herdr.dev)**,
 la fenêtre native : elle est plus complète (spaces, panes, mods). herdr-web sert surtout quand on est
 loin de son poste.
@@ -254,5 +257,5 @@ synthétiques par `tools/presentation/make.sh` (Chromium sans tête et ffmpeg) ;
 
 MIT — voir [LICENSE](LICENSE). Le code tiers garde sa licence : `static/vendor/xterm/` (MIT),
 `static/vendor/qrcode/` (Apache-2.0, voir son fichier LICENSE) ;
-et les icônes de `static/os/` viennent de Simple Icons (CC0) ou sont originales ; les logos restent des
+et les icônes de `static/os/` et `static/bac/` viennent de Simple Icons (CC0) ou sont originales ; les logos restent des
 marques de leurs propriétaires (voir `static/os/LICENSE-simple-icons.txt`).

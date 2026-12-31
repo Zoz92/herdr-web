@@ -90,3 +90,36 @@ def test_contrat_msg_vide_et_since_absent_rendent_null():
     # champs existants inchangés
     assert {"model", "context", "context_max", "dir", "branch", "machine", "role", "activity", "label",
             "os"} <= set(d)
+
+
+@pytest.mark.parametrize("argv,labels,attendu", [
+    (["/x/scripts/sas", "--claude"], None, "microsandbox"),
+    (["python3", "/x/scripts/sas", "--claude"], None, "microsandbox"),
+    (["/nix/store/abc/bin/sbx", "run", "claude"], None, "docker"),
+    (["/r/bin/microvm-run"], None, "microvm"),
+    (["ssh", "vm"], {"bac": "microvm"}, "microvm"),
+    (["ssh", "vm"], {"bac": "inconnu"}, None),
+    (["claude", "sas"], None, None),               # une consigne n'est pas un programme
+    (["claude", "--add-dir", "/x/sas"], None, None),
+    ([], None, None),
+])
+def test_bac(argv, labels, attendu):
+    assert ai.bac({"argv": argv, "labels": labels}) == attendu
+
+
+def test_infos_porte_le_bac():
+    out = ai.infos(["t1", "t2"], get=lambda a: _t(a) | {"argv": ["/x/sas"] if a == "t1" else ["claude"]},
+                   board_cls=_board, os_lu=lambda: ("glfos", False))
+    assert out["t1"]["bac"] == "microsandbox" and out["t2"]["bac"] is None
+
+
+def test_distants_sans_le_depot_la_bas():
+    t = {"argv": ["/home/user/bin/sas"], "cwd": "/root", "created_ms": 5, "status": None}
+    out = ai.distants(["vm/t1", "t2", "vm/t9"], get=lambda a: t if a == "vm/t1" else None)
+    assert out == {"vm/t1": {"bac": "microsandbox", "dir": "root", "machine": "vm", "since_ms": 5}}
+
+
+def test_distants_par_la_ligne_de_commande(monkeypatch, capsys):
+    monkeypatch.setattr(ai, "distants", lambda a: {"vu": a})
+    assert ai.main(["--distant", "vm/t1"]) == 0
+    assert capsys.readouterr().out.strip() == '{"vu": ["vm/t1"]}'

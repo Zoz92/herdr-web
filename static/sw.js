@@ -1,11 +1,12 @@
 // Service worker : coquille en cache (réseau d'abord), notifications Web Push.
-const CACHE = "herdr-coquille-v42";
+const CACHE = "herdr-coquille-v47";
 const COQUILLE = ["/", "/static/style.css", "/static/i18n/en.js", "/static/i18n/fr.js", "/static/i18n/i18n.js", "/static/md.js", "/static/commandes.js", "/static/palette.js", "/static/app.js",
                   "/static/vendor/qrcode/qrcode.js",
                   "/static/herdr.svg", "/static/os-logo.png", "/static/prog-claude.svg", "/static/prog-terminal.svg",
                   "/manifest.webmanifest",
                   "/static/icon-192.png", "/static/icon-512.png",
                   "/static/apple-touch-icon.png",
+                  "/static/bac/docker.svg", "/static/bac/microsandbox.svg", "/static/bac/microvm.svg",
                   "/static/os/almalinux.svg", "/static/os/alpine.svg", "/static/os/arch.svg", "/static/os/bazzite.svg", "/static/os/cachyos.svg", "/static/os/centos.svg", "/static/os/debian.svg", "/static/os/elementary.svg", "/static/os/endeavouros.svg", "/static/os/fedora.svg", "/static/os/generic.svg", "/static/os/gentoo.svg", "/static/os/kali.svg", "/static/os/linux.svg", "/static/os/macos.svg", "/static/os/manjaro.svg", "/static/os/mint.svg", "/static/os/nixos.svg", "/static/os/opensuse.svg", "/static/os/pop.svg", "/static/os/quantum.svg", "/static/os/raspios.svg", "/static/os/rhel.svg", "/static/os/rocky.svg", "/static/os/steamos.svg", "/static/os/ubuntu.svg", "/static/os/void.svg", "/static/os/windows.svg", "/static/os/zorin.svg"];
 
 self.addEventListener("install", (e) => {

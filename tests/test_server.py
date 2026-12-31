@@ -1348,3 +1348,71 @@ def test_answer_d_une_page_ancienne_sans_signature_reste_accepte(srv):
     r, _ = req(srv, "POST", "/api/agents/t1/answer", {"digit": "1", "msg": "m"})
     assert r.status == 200
     assert ("terminal.keys", {"terminal": "t1", "keys": ["1"]}) in srv.hc_fake.calls
+
+
+# -- agents d'une autre machine (`vm/t1`) : terminal relayé par hc, rien lu ici --
+
+DISTANT = "/api/agents/vm%2Ft1/"
+
+
+def distant(srv, **kw):
+    srv.board_fake.agents = [agent("vm/t1", **kw)]
+
+
+def test_distant_aucune_lecture_locale(srv, monkeypatch):
+    """pid 7 et cwd `/w` : des objets de l'AUTRE machine. Ici ils désignent autre chose."""
+    lus = []
+    for nom in ("resolve_session", "resolve_subagent", "question_en_attente", "ChatReader"):
+        monkeypatch.setattr(f"herdr_web.server.{nom}", lambda *a, _n=nom, **k: lus.append(_n))
+    monkeypatch.setattr(srv.commands, "get", lambda cwd: lus.append("commands") or [{"name": "local"}])
+    srv.popen = lambda *a, **k: lus.append("popen")
+    distant(srv, state="idle")
+    srv.board_fake.agents[0].turn = 3
+    r, b = req(srv, "GET", DISTANT + "chat")
+    assert r.status == 200 and json.loads(b) == {"mode": "brut", "screen": "texte\n", "note": None}
+    assert req(srv, "GET", DISTANT + "subagent?id=ab")[0].status == 404
+    assert json.loads(req(srv, "GET", DISTANT + "commands")[1]) == []
+    assert json.loads(req(srv, "GET", DISTANT + "suggestion")[1]) == {"suggestion": None, "turn": 3}
+    srv.hc_fake.screen = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+    r, b = req(srv, "GET", DISTANT + "choices")
+    assert r.status == 200 and [c["digit"] for c in json.loads(b)["choices"]] == ["1", "2"]
+    assert srv.reader(srv.board_fake.agents[0]) is None
+    srv.suivis["vm/t1"] = 7
+    srv._reresoudre()
+    assert srv.suivis == {} and lus == []
+
+
+def test_distant_texte_touche_piece_jointe_vu_et_fermeture(srv):
+    lances = []
+
+    class R:
+        returncode, stdout, stderr = 0, "null", ""
+    srv.run = lambda argv, **kw: lances.append(argv) or R()
+    distant(srv, state="done")
+    srv.board_fake.agents[0].turn = 2
+    assert req(srv, "POST", DISTANT + "send", {"text": "salut"})[0].status == 200
+    assert req(srv, "POST", DISTANT + "keys", {"key": "esc"})[0].status == 200
+    body = (b'--X\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n'
+            b"Content-Type: image/png\r\n\r\nPNG\r\n--X--\r\n")
+    r, b = req(srv, "POST", DISTANT + "put", body, {"Content-Type": "multipart/form-data; boundary=X"})
+    assert r.status == 200 and json.loads(b)["ref"] == "[image : /f/a.png]"
+    assert req(srv, "POST", DISTANT + "seen", {})[0].status == 200
+    assert req(srv, "POST", DISTANT + "pin", {"pinned": True})[0].status == 200
+    assert req(srv, "POST", DISTANT + "close", {"confirm": "vm/t1"})[0].status == 200
+    assert {p["terminal"] for _, p in srv.hc_fake.calls} == {"vm/t1"}
+    assert lances == [["herdr-app", "do", "terminal.pin", "--terminal", "vm/t1", "--pinned", "true"],
+                      ["hc", "kill", "vm/t1"], ["hc", "rm", "vm/t1"]]
+
+
+@pytest.mark.parametrize("chemin,addr", [
+    ("vm%2F%2Ft1", "vm//t1"), ("a%2Fb%2Ft1", "a/b/t1"), ("..%2Ft1", "../t1"), ("vm%2F..", "vm/.."),
+    ("vm%2Ft1%0A", "vm/t1\n"), ("vm%2Ft1%00", "vm/t1\x00"), ("%2Ft1", "/t1"), ("-x%2Ft1", "-x/t1")])
+def test_adresse_hors_forme_404_meme_si_le_tableau_la_connait(srv, chemin, addr):
+    srv.board_fake.agents = [agent(addr)]
+    assert req(srv, "POST", f"/api/agents/{chemin}/send", {"text": "x"})[0].status == 404
+    assert srv.hc_fake.calls == []
+
+
+def test_distant_barre_non_encodee_404(srv):
+    distant(srv)
+    assert req(srv, "GET", "/api/agents/vm/t1/chat")[0].status == 404

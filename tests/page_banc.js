@@ -231,6 +231,68 @@ function serveurDeBase(m, chemin) {
 }
 
 const SCENARIOS = {
+  // terminal jamais ouvert : 120 lignes presque toutes vides, la vue ne montre que les écrites
+  async rogner() {
+    const terme = (textes, cursorY, baseY = 0) => ({ rows: 120, buffer: { active: { baseY, cursorY,
+      getLine: (i) => ({ translateToString: () => textes[i] || "" }) } },
+      element: { querySelector: () => ({ getBoundingClientRect: () => ({ height: 2400 }) }) } });
+    ctx.CAS = { peu: terme(["a", "b", "c"], 3), curseurPlusBas: terme(["a"], 9), plein: terme({ 119: "bas" }, 0),
+      trou: terme({ 0: "haut", 40: "bas" }, 1), historique: terme(["a"], 0, 5) };
+    const out = {};
+    for (const k of Object.keys(ctx.CAS)) {
+      ctx.V = { suivi: true, chat: { scrollTop: 0, scrollHeight: 777 }, ecran: { term: ctx.CAS[k], hote: { style: { height: "" } } } };
+      run("rognerEcran(V, V.ecran)");
+      out[k] = [ctx.V.ecran.hote.style.height, ctx.V.chat.scrollTop];
+    }
+    ctx.V = { suivi: false, chat: { scrollTop: 5, scrollHeight: 777 }, ecran: { term: ctx.CAS.peu, hote: { style: { height: "" } } } };
+    run("rognerEcran(V, V.ecran)");
+    out.remonte = [ctx.V.ecran.hote.style.height, ctx.V.chat.scrollTop];
+    ctx.V.ecran.term = ctx.CAS.plein;
+    run("rognerEcran(V, V.ecran)");
+    out.redevenuPlein = ctx.V.ecran.hote.style.height;
+    return out;
+  },
+
+  // agents d'une autre machine (`vm/t1`) : liste, puis leur vue ouverte par le lien encodé
+  async "distants"() {
+    reponses = (m, c) => (c.includes("/chat") ? { mode: "brut", screen: "ecran distant", note: null }
+      : c.includes("/open") ? { ok: true } : serveurDeBase(m, c));
+    const flux = [];
+    ctx.EventSource = class { constructor(u) { flux.push(u); } addEventListener() {} close() {} };
+    ctx.Terminal = class {};
+    const sous = [{ id: "ab", title: "Review x", state: "working" }];
+    const distant = (addr, plus) => agent(addr, { machine: "vm", pid: null, os: "", label: "l", cwd: "/home/user/loin", dir: "loin", ...plus });
+    S().agents = [distant("vm/t2", { parent: "t1", subagents: sous }), agent("t1", { machine: "ici", os: "nixos", label: "l", cwd: "/home/user/t1" }),
+      distant("vm/t3", { parent: "vm/t2", bac: "docker", turn: 2, state: "idle" })];
+    S().spaces = SPACES;
+    S().connus = CONNUS;
+    run("squelette(); rendreCote();");
+    const out = {};
+    const carte = (addr) => S().liste.querySelectorAll("a.agent").find((n) => n.href === "#/a/" + encodeURIComponent(addr));
+    const l3 = (addr) => { const n = carte(addr).querySelector(".l3"); return n ? [n.textContent, n.querySelector("img").src] : null; };
+    out.liens = ["t1", "vm/t2", "vm/t3"].map((a) => !!carte(a));
+    out.machines = ["t1", "vm/t2", "vm/t3"].map(l3);
+    out.sousLiens = S().liste.querySelectorAll("a.sous-agent").length;
+    out.sousLignes = S().liste.querySelectorAll(".sous-agent").length;
+    ctx.location.hash = "#/a/vm%2Ft3"; // le lien d'une notification
+    run("route()");
+    await souffle();
+    out.vue = [S().vue.addr, S().vue.mode];
+    out.flux = flux;
+    out.saisie = !!S().vue.champ;
+    out.appels = appels.map((a) => a[1]).filter((c) => c.includes("/agents/"));
+    feu(); await souffle(); // aucune minuterie de suggestion
+    out.suggestion = appels.filter((a) => a[1].endsWith("/suggestion")).length;
+    // « + » depuis l'agent distant : l'onglet s'ouvre ICI, avec le dossier d'un agent d'ici
+    const plus = S().panneau.querySelector(".bouton-plus");
+    plus.click(); await souffle();
+    parTexte(S().panneau, ".ligne-menu", "Terminal").click(); await souffle();
+    out.ouvert = appels.filter((a) => a[1].endsWith("/open")).map((a) => a[2]);
+    S().formSpace = true; run("rendreCote(true)");
+    out.dossiers = S().liste.querySelectorAll("option").map((o) => o.value);
+    out.fautes = fautes();
+    return out;
+  },
   // roue crantée (2026-11-15) : panneau, voix partagée, sections masquées, notifications, déconnexion
   async "reglages"() {
     const REG = { handy: { active: true, bin: "/nix/store/x-handy-0.9.8/bin/h", version: "0.9.8", modele: "Qwen3",
@@ -1359,6 +1421,33 @@ const SCENARIOS = {
       const quoi = (x) => [x.tagName.toLowerCase(), x.className, x.src || null].concat(x.tagName.toLowerCase() === "span" ? [x.children.map(quoi)] : []);
       out[n.querySelector(".nom").textContent] = l3 ? l3.children.map(quoi) : null;
     }
+    return out;
+  },
+
+  // sandbox de l'agent (`bac`) : puce en tête de la 2e ligne et dans l'en-tête, 2e ligne créée pour elle seule,
+  // clé inconnue ou héritée d'Object : rien
+  async bacs() {
+    reponses = serveurDeBase;
+    const CAS = { a1: { bac: "microsandbox", branch: "main" }, a2: { bac: "docker", dir: "" }, a3: { bac: "microvm" },
+      a4: { bac: null }, a5: { bac: "toString", dir: "" }, a6: { bac: "inconnu" }, a7: {}, "vm/t1": { bac: "docker", dir: "" } };
+    S().agents = Object.entries(CAS).map(([a, plus]) => agent(a, Object.assign({ name: a, state: "idle", role: "claude" }, plus)));
+    S().spaces = SPACES;
+    run("squelette(); rendreCote();");
+    await souffle();
+    const puce = (x) => [x.className, x.title, x.children.map((c) => [c.tagName.toLowerCase(), c.src]), x.textContent];
+    const decrit = (x) => (x.className.startsWith("bac ") ? puce(x) : x.className);
+    const out = { cartes: {}, entetes: {} };
+    for (const n of S().liste.querySelectorAll("a.agent")) {
+      const l2 = n.querySelector(".l2");
+      out.cartes[n.querySelector(".nom").textContent] = l2 ? l2.children.map(decrit) : null;
+    }
+    for (const a of Object.keys(CAS)) {
+      run(`ouvrirAgent(${JSON.stringify(a)}, null);`);
+      out.entetes[a] = S().panneau.querySelector(".meta").querySelectorAll(".bac").map(puce);
+    }
+    S().agents[0].subagents = [{ id: "s1", title: "Relire", state: "working" }];
+    run(`ouvrirAgent("a1", "s1");`);
+    out.sous = S().panneau.querySelector(".meta").querySelectorAll(".bac").map(puce);
     return out;
   },
 
